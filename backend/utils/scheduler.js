@@ -1,6 +1,7 @@
 import cron from 'node-cron';
 import nodemailer from 'nodemailer';
 import db from '../db/db.js';
+import axios from 'axios';
 // Configure your transporter
 console.log('Setting up email transporter...');
 import dotenv from 'dotenv';
@@ -23,6 +24,32 @@ async function sendEmailsToAllUsers() {
         
             const allTransactions=await db.execute('SELECT * FROM transactions WHERE user_email = ?', [user.email]);
             console.log('All Transactions for User:', user.email, allTransactions[0]);
+
+            // here we will be doing the time series analysis by calling fastapi server
+            const transactionData=allTransactions[0].sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
+            const historicalData={}
+            transactionData.forEach(tx => {
+                const txDate = new Date(tx.timestamp);
+                const monthValue = txDate.getMonth() + 1;
+                let key;
+                if(monthValue < 10){
+                    key=`${txDate.getFullYear()}-0${monthValue}`;
+                }else{
+                    key=`${txDate.getFullYear()}-${monthValue}`;
+                }
+                if (!historicalData[key]) {
+                    historicalData[key] = 0;
+                }
+                if (tx.type === 'expense') {
+                    historicalData[key]+= Number(tx.amount);
+                }
+            });
+            // i will call fastapi server here to get the prediction for next month
+            const responseForExpensePrediction=await axios.post('http://localhost:8000/predict-expense', { historicalData });
+            const nextMonthExpense=responseForExpensePrediction.data.nextMonthExpense;
+            const nextMonthDate=responseForExpensePrediction.data.date;
+
+
             const incomeInThisMonth= allTransactions[0].reduce((acc, tx) => {
                 if (tx.type === 'income') {
                     const txDate = new Date(tx.timestamp);
@@ -98,6 +125,7 @@ async function sendEmailsToAllUsers() {
                     `- Rent: $${rentExpenses}\n` +
                     `- Transport: $${transportExpenses}\n` +
                     `- Other: $${otherExpenses}\n\n` +
+                    `Predicted Expenses for Next Month (${nextMonthDate}): $${nextMonthExpense}\n\n` +
                     `Thank you for using our service!\n`
             };
             await transporter.sendMail(mailOptions);
